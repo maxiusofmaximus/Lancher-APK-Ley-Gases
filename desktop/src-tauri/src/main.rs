@@ -286,6 +286,8 @@ fn run_action(action: Action, name: &str, progress: &Progress) -> Result<String,
     let app = registry::find(name).ok_or(tr("App desconocida", "Unknown app"))?;
     match action {
         Action::Install => {
+            // Read before the install: the installer may close the running app, so "was open" is only known now.
+            let was_open = install::installed(app).and_then(|before| before.exe).is_some_and(|exe| system::is_running(&exe));
             let installer = github::latest_installer(app).map_err(|error| {
                 if let github::NoInstaller::Limited(text) = &error {
                     if let Ok(mut limit) = progress.limit.lock() {
@@ -294,17 +296,16 @@ fn run_action(action: Action, name: &str, progress: &Progress) -> Result<String,
                 }
                 error.to_string()
             })?;
-            install::install(app, &installer, progress)?;
+            let installed = install::install(app, &installer, progress);
+            if reopen_after_update(was_open, installed.is_ok()) {
+                if let Err(error) = open_app(app) {
+                    log::record(&format!("reopen {name}: {error}"));
+                }
+            }
+            installed?;
             Ok(String::new())
         }
-        Action::Open => {
-            let installed = install::installed(app).ok_or(tr("La app no está instalada", "The app is not installed"))?;
-            let exe = installed.exe.ok_or(tr("No encuentro el programa instalado", "I can't find the installed program"))?;
-            std::process::Command::new(exe)
-                .spawn()
-                .map(|_| String::new())
-                .map_err(|_| tr("No pude abrir la app", "I couldn't open the app").to_string())
-        }
+        Action::Open => open_app(app).map(|_| String::new()),
         Action::Uninstall => {
             let installed = install::installed(app).ok_or(tr("La app no está instalada", "The app is not installed"))?;
             install::uninstall(app, &installed)?;
@@ -315,6 +316,21 @@ fn run_action(action: Action, name: &str, progress: &Progress) -> Result<String,
             Ok(String::new())
         }
     }
+}
+
+/// Starts the installed program. «Abrir» and an update that reopens the app both use it.
+fn open_app(app: &registry::DesktopApp) -> Result<(), String> {
+    let installed = install::installed(app).ok_or(tr("La app no está instalada", "The app is not installed"))?;
+    let exe = installed.exe.ok_or(tr("No encuentro el programa instalado", "I can't find the installed program"))?;
+    std::process::Command::new(exe)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| tr("No pude abrir la app", "I couldn't open the app").to_string())
+}
+
+/// An update reopens the app only when it was open before the install and the install worked.
+fn reopen_after_update(was_open: bool, installed: bool) -> bool {
+    was_open && installed
 }
 
 /// A square tile with the app's initials on its accent color. The letter takes the ink with more contrast.
@@ -2090,6 +2106,7 @@ fn main() {
             },
             move |window, cx| {
                 shell::remember_window(window);
+                shell::fit_to_work_area();
                 let flag = close_to_tray.clone();
                 window.on_window_should_close(cx, move |_, _| {
                     if flag.load(Ordering::SeqCst) {
@@ -2146,6 +2163,14 @@ mod tests {
             requirements: "",
             show_notes: false,
         }
+    }
+
+    #[test]
+    fn an_update_reopens_the_app_only_when_it_was_open_and_the_install_worked() {
+        assert!(reopen_after_update(true, true)); // open, installed fine
+        assert!(!reopen_after_update(false, true)); // was closed: stays closed
+        assert!(!reopen_after_update(true, false)); // open, but the install failed
+        assert!(!reopen_after_update(false, false));
     }
 
     #[test]

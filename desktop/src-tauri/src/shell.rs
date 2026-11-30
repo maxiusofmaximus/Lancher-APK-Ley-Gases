@@ -14,9 +14,12 @@ use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, RECT};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject, INFINITE};
-use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
+};
 
 /// The main window's handle, stored once the window exists (0 before that).
 static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -133,7 +136,12 @@ pub fn take_quit_request() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::should_replace;
+    use super::{fit_rect, should_replace};
+    use windows_sys::Win32::Foundation::RECT;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT { left, top, right, bottom }
+    }
 
     #[test]
     fn a_newer_start_asks_the_running_hub_to_close_and_an_older_or_equal_one_does_not() {
@@ -143,6 +151,30 @@ mod tests {
         assert!(should_replace("1.0.1-alpha.8", None));
         assert!(!should_replace("1.0.1-alpha.8", Some("1.0.1-alpha.8")));
         assert!(!should_replace("1.0.1-alpha.7", Some("1.0.1-alpha.8")));
+    }
+
+    #[test]
+    fn a_window_taller_than_the_work_area_shrinks_to_it_and_sits_centred() {
+        // Work area: 1920x1040 (the taskbar takes the bottom 40 px). The window is 960x1200 at (100, 100).
+        let area = rect(0, 0, 1920, 1040);
+        let fit = fit_rect(rect(100, 100, 1060, 1300), area);
+        assert_eq!((fit.left, fit.top, fit.right, fit.bottom), (480, 0, 1440, 1040));
+    }
+
+    #[test]
+    fn a_window_that_fits_only_moves_to_the_centre_of_the_work_area() {
+        let area = rect(0, 0, 1920, 1040);
+        let fit = fit_rect(rect(0, 0, 960, 620), area);
+        assert_eq!((fit.left, fit.top, fit.right, fit.bottom), (480, 210, 1440, 830));
+    }
+
+    #[test]
+    fn a_work_area_with_negative_coordinates_keeps_the_window_inside_it() {
+        // A monitor to the left of the main one, with a taskbar on top.
+        let area = rect(-1920, 40, 0, 1080);
+        let fit = fit_rect(rect(-100, 0, 860, 620), area);
+        assert_eq!((fit.left, fit.top, fit.right, fit.bottom), (-1440, 250, -480, 870));
+        assert!(fit.left >= area.left && fit.right <= area.right && fit.top >= area.top && fit.bottom <= area.bottom);
     }
 }
 
@@ -360,8 +392,47 @@ pub fn hide_window() {
     unsafe { ShowWindow(main_window(), SW_HIDE) };
 }
 
+/// Moves and shrinks a window so it fits inside `area`, centred there. Pure, so the rule has a test.
+pub fn fit_rect(window: RECT, area: RECT) -> RECT {
+    let width = (window.right - window.left).min(area.right - area.left);
+    let height = (window.bottom - window.top).min(area.bottom - area.top);
+    let left = area.left + (area.right - area.left - width) / 2;
+    let top = area.top + (area.bottom - area.top - height) / 2;
+    RECT { left, top, right: left + width, bottom: top + height }
+}
+
+/// Fits the window into the work area of its monitor (the screen without the taskbar), centred there.
+/// GPUI centres it on the whole screen, so the taskbar or the screen's edge could hide part of it.
+pub fn fit_to_work_area() {
+    let hwnd = main_window();
+    // SAFETY: the handle is the Hub's own window (null before it exists); the out-pointers live for each call.
+    unsafe {
+        if hwnd.is_null() || IsIconic(hwnd) != 0 {
+            return;
+        }
+        let mut window: RECT = std::mem::zeroed();
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if GetWindowRect(hwnd, &mut window) == 0 || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return;
+        }
+        let fit = fit_rect(window, info.rcWork);
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            fit.left,
+            fit.top,
+            fit.right - fit.left,
+            fit.bottom - fit.top,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 /// Brings the window back, restoring it if it was minimized.
 pub fn show_window() {
+    fit_to_work_area();
     unsafe {
         ShowWindow(main_window(), SW_RESTORE);
         SetForegroundWindow(main_window());

@@ -2,7 +2,15 @@
 //! the portable apps and the Hub itself. Installers write their own, so the Hub leaves them alone.
 //! Every such folder keeps an `uninstall.exe`: a copy of the Hub that runs with `--uninstall`.
 
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+
+use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
 
 use crate::i18n::tr;
 use crate::install::folder_size;
@@ -125,6 +133,51 @@ fn same_file(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
+    }
+}
+
+/// True when a process is running the program at `exe`. Only processes with the same file name are opened.
+pub fn is_running(exe: &Path) -> bool {
+    let Some(name) = exe.file_name() else {
+        return false;
+    };
+    // SAFETY: the snapshot is closed before returning; the entry's size is set as the API requires.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = false;
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let process = OsString::from_wide(&entry.szExeFile[..len]);
+            if process.eq_ignore_ascii_case(name) && program_path(entry.th32ProcessID).is_some_and(|path| same_file(&path, exe)) {
+                found = true;
+                break;
+            }
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        found
+    }
+}
+
+/// The full path of a process's program, when Windows lets us read it.
+fn program_path(pid: u32) -> Option<PathBuf> {
+    // SAFETY: the handle is closed before returning; `size` tells the call how big the buffer is.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buffer = vec![0u16; 32768];
+        let mut size = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) != 0;
+        CloseHandle(handle);
+        ok.then(|| PathBuf::from(OsString::from_wide(&buffer[..size as usize])))
     }
 }
 
