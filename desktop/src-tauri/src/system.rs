@@ -5,6 +5,7 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -136,33 +137,68 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// True when a process is running the program at `exe`. Only processes with the same file name are opened.
+/// True when a process is running the program at `exe`.
 pub fn is_running(exe: &Path) -> bool {
+    !running_pids(exe).is_empty()
+}
+
+/// The ids of the processes running the program at `exe`. Only processes with the same file name are opened.
+fn running_pids(exe: &Path) -> Vec<u32> {
+    let mut pids = Vec::new();
     let Some(name) = exe.file_name() else {
-        return false;
+        return pids;
     };
     // SAFETY: the snapshot is closed before returning; the entry's size is set as the API requires.
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
-            return false;
+            return pids;
         }
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = false;
         let mut more = Process32FirstW(snapshot, &mut entry) != 0;
         while more {
             let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
             let process = OsString::from_wide(&entry.szExeFile[..len]);
             if process.eq_ignore_ascii_case(name) && program_path(entry.th32ProcessID).is_some_and(|path| same_file(&path, exe)) {
-                found = true;
-                break;
+                pids.push(entry.th32ProcessID);
             }
             more = Process32NextW(snapshot, &mut entry) != 0;
         }
         CloseHandle(snapshot);
-        found
     }
+    pids
+}
+
+/// Asks the program at `exe` to close, as its close button does, and waits for it to leave.
+/// Err when it is still running after the wait: the caller must not install over it.
+pub fn close_running(exe: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    for pid in running_pids(exe) {
+        // Without /F, taskkill asks the program's windows to close. A program that stops on a prompt stays open and fails below.
+        let _ = std::process::Command::new("taskkill")
+            .arg("/PID")
+            .arg(pid.to_string())
+            .creation_flags(NO_WINDOW)
+            .status();
+    }
+    if wait_until_gone(|| is_running(exe), Duration::from_secs(15), Duration::from_millis(250)) {
+        Ok(())
+    } else {
+        Err(tr("No pude cerrar la app; no la actualicé.", "I couldn't close the app; I didn't update it.").to_string())
+    }
+}
+
+/// Calls `running` every `step` until it says false (true, gone) or `timeout` passes (false, still there).
+fn wait_until_gone(mut running: impl FnMut() -> bool, timeout: Duration, step: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while running() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(step);
+    }
+    true
 }
 
 /// The full path of a process's program, when Windows lets us read it.
@@ -269,5 +305,13 @@ mod tests {
             uninstall_command(dir),
             format!("\"{}\\uninstall.exe\" --uninstall", dir.display())
         );
+    }
+
+    #[test]
+    fn the_wait_ends_once_the_program_is_gone_and_gives_up_when_it_stays() {
+        let mut checks = 0;
+        assert!(wait_until_gone(|| { checks += 1; checks < 3 }, Duration::from_secs(5), Duration::ZERO));
+        assert_eq!(checks, 3);
+        assert!(!wait_until_gone(|| true, Duration::ZERO, Duration::ZERO));
     }
 }

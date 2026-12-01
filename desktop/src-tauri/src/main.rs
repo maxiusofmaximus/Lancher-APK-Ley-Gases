@@ -286,8 +286,9 @@ fn run_action(action: Action, name: &str, progress: &Progress) -> Result<String,
     let app = registry::find(name).ok_or(tr("App desconocida", "Unknown app"))?;
     match action {
         Action::Install => {
-            // Read before the install: the installer may close the running app, so "was open" is only known now.
-            let was_open = install::installed(app).and_then(|before| before.exe).is_some_and(|exe| system::is_running(&exe));
+            // Read before the install: an update closes the running app, so "was open" is only known now.
+            let running = install::installed(app).and_then(|before| before.exe).filter(|exe| system::is_running(exe));
+            let was_open = running.is_some();
             let installer = github::latest_installer(app).map_err(|error| {
                 if let github::NoInstaller::Limited(text) = &error {
                     if let Ok(mut limit) = progress.limit.lock() {
@@ -296,7 +297,11 @@ fn run_action(action: Action, name: &str, progress: &Progress) -> Result<String,
                 }
                 error.to_string()
             })?;
-            let installed = install::install(app, &installer, progress);
+            // The install runs only once the open app has closed; the app reopens only after the install worked.
+            let installed = match &running {
+                Some(exe) => system::close_running(exe).and_then(|()| install::install(app, &installer, progress)),
+                None => install::install(app, &installer, progress),
+            };
             if reopen_after_update(was_open, installed.is_ok()) {
                 if let Err(error) = open_app(app) {
                     log::record(&format!("reopen {name}: {error}"));
