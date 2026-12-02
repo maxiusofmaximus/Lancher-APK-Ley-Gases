@@ -90,10 +90,91 @@ pub fn install_hub() -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let program = dir.join(HUB_PROGRAM);
     let current = std::env::current_exe().map_err(|_| tr("No encuentro el programa del Hub", "I can't find the Hub's program").to_string())?;
-    if !same_file(&current, &program) {
-        std::fs::copy(&current, &program).map_err(|_| tr("No pude copiar el Hub a su carpeta.", "I couldn't copy the Hub to its folder.").to_string())?;
-    }
+    copy_program(&current, &program)?;
     register(&Entry { folder: HUB_FOLDER, name: HUB_NAME, version: env!("CARGO_PKG_VERSION"), dir: &dir, program: &program })
+}
+
+/// Copies the running program to `program`. Nothing is copied when it is already that file, so an
+/// install run again from the installed copy never truncates it; otherwise the copy is refreshed.
+fn copy_program(current: &Path, program: &Path) -> Result<(), String> {
+    if same_file(current, program) {
+        return Ok(());
+    }
+    std::fs::copy(current, program)
+        .map(|_| ())
+        .map_err(|_| tr("No pude copiar el Hub a su carpeta.", "I couldn't copy the Hub to its folder.").to_string())
+}
+
+/// The flag install.ps1 passes to the downloaded Hub (from 1.0.1-alpha.11).
+pub const INSTALL_FLAG: &str = "--install";
+
+/// True when the arguments (without the program name) include `--install`.
+pub fn install_requested<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().any(|arg| arg.as_ref() == INSTALL_FLAG)
+}
+
+/// What `--install` does: the same install as the Settings button, then the installed copy starts.
+/// An open Hub is asked to close first, because its program file cannot be replaced while it runs.
+pub fn install_from_flag() -> Result<(), String> {
+    close_running_hub()?;
+    install_hub()?;
+    let dir = crate::install::portable_dir(HUB_FOLDER).ok_or_else(|| tr("No encuentro LOCALAPPDATA", "I can't find LOCALAPPDATA").to_string())?;
+    std::process::Command::new(dir.join(HUB_PROGRAM)).spawn().map(|_| ()).map_err(|_| {
+        tr(
+            "Quedó instalado, pero no pude abrirlo. Ábrelo desde el menú Inicio.",
+            "It is installed, but I couldn't open it. Open it from the Start menu.",
+        )
+        .to_string()
+    })
+}
+
+/// Asks an open Hub to close, as a newer start does (the quit event of shell.rs), and waits until it has left.
+/// Err when it is still open after the wait: its program file stays locked, so nothing can be copied over it.
+#[cfg(windows)]
+fn close_running_hub() -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent};
+    // The same names shell.rs uses for the single-instance mutex and its quit event.
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() };
+    let mutex_name = wide("Local\\MaxAppsHub.Single");
+    let quit_name = wide("Local\\MaxAppsHub.Quit");
+    // True while a Hub holds the single-instance mutex. Our own handle is closed at once.
+    let open = || -> bool {
+        // SAFETY: the name is NUL-terminated and lives across the call; the handle is closed before returning.
+        unsafe {
+            let mutex = CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
+            let already = GetLastError() == ERROR_ALREADY_EXISTS;
+            CloseHandle(mutex);
+            already
+        }
+    };
+    if !open() {
+        return Ok(());
+    }
+    // SAFETY: the name is NUL-terminated; the event handle is closed right after it is set.
+    unsafe {
+        let quit = CreateEventW(std::ptr::null(), 0, 0, quit_name.as_ptr());
+        SetEvent(quit);
+        CloseHandle(quit);
+    }
+    if wait_until_gone(|| open(), Duration::from_secs(15), Duration::from_millis(250)) {
+        Ok(())
+    } else {
+        Err(tr(
+            "El MaxApps Hub que está abierto no se cerró; no lo he reemplazado.",
+            "The MaxApps Hub that is open did not close; I didn't replace it.",
+        )
+        .to_string())
+    }
+}
+
+#[cfg(not(windows))]
+fn close_running_hub() -> Result<(), String> {
+    Ok(())
 }
 
 /// True when the Hub has been installed into its own folder with its entry.
@@ -313,5 +394,37 @@ mod tests {
         assert!(wait_until_gone(|| { checks += 1; checks < 3 }, Duration::from_secs(5), Duration::ZERO));
         assert_eq!(checks, 3);
         assert!(!wait_until_gone(|| true, Duration::ZERO, Duration::ZERO));
+    }
+
+    #[test]
+    fn the_install_flag_is_found_only_as_its_own_argument() {
+        assert!(install_requested(["--install"]));
+        assert!(install_requested(["--background", "--install"]));
+        assert!(!install_requested(["--install-now"]));
+        assert!(!install_requested(["--uninstall"]));
+        assert!(!install_requested(Vec::<&str>::new()));
+    }
+
+    #[test]
+    fn running_the_install_again_refreshes_the_copy_and_never_truncates_the_running_file() {
+        let root = std::env::temp_dir().join(format!("maxapps-hub-copy-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let current = root.join("downloaded.exe");
+        let program = root.join(HUB_PROGRAM);
+        std::fs::write(&current, b"new build").unwrap();
+        std::fs::write(&program, b"old build").unwrap();
+        copy_program(&current, &program).unwrap();
+        assert_eq!(std::fs::read(&program).unwrap(), b"new build");
+        copy_program(&current, &program).unwrap(); // a second run gives the same result, without error
+        assert_eq!(std::fs::read(&program).unwrap(), b"new build");
+        copy_program(&program, &program).unwrap(); // already the program file: nothing is copied
+        assert_eq!(std::fs::read(&program).unwrap(), b"new build");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_hub_registry_entry_has_a_fixed_name_so_a_second_install_replaces_it() {
+        assert_eq!(key_name(HUB_FOLDER), "MaxAppsHub-maxapps-hub");
     }
 }

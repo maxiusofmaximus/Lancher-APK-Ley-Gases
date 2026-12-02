@@ -2083,6 +2083,24 @@ fn main() {
         }
         return;
     }
+    // install.ps1 runs the downloaded Hub with this flag: install it, start the installed copy, exit. No window here.
+    if system::install_requested(std::env::args().skip(1)) {
+        i18n::set_english(shell::english_on());
+        if let Err(error) = system::install_from_flag() {
+            let text = format!(
+                "{}\n\n{error}\n\n{}",
+                tr("MaxApps Hub no se pudo instalar.", "MaxApps Hub could not be installed."),
+                tr(
+                    "Cierra MaxApps Hub si está abierto y vuelve a ejecutar el comando de instalación.",
+                    "Close MaxApps Hub if it is open and run the install command again.",
+                ),
+            );
+            // A release build has no console: the dialog is the only place to say what failed.
+            show_error_box(&text);
+            std::process::exit(1);
+        }
+        return;
+    }
     if let shell::Launch::Second(text) = shell::claim_instance() {
         if !text.is_empty() {
             show_error_box(&text);

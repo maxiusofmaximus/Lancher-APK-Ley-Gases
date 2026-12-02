@@ -2,7 +2,7 @@
 
 ## 🖥️ Instalación rápida (Windows)
 
-Abre **PowerShell** y pega esta línea. Descarga la versión de escritorio más reciente, comprueba su huella SHA-256 con la que publica GitHub y, si coincide, abre el Hub. No necesita permisos de administrador. Si solo hay versiones alfa, el script lo indica y instala la más alta.
+Abre **PowerShell** y pega esta línea. Descarga la versión de escritorio más reciente, comprueba su huella SHA-256 con la que publica GitHub y, si coincide, instala el Hub en el menú Inicio (desde la 1.0.1-alpha.11; las versiones anteriores solo lo abren). No necesita permisos de administrador. Si solo hay versiones alfa, el script lo indica y instala la más alta.
 
 ```powershell
 irm https://raw.githubusercontent.com/maxiusofmaximus/MaxAppsHub/main/install.ps1 | iex
@@ -14,7 +14,7 @@ Antes de ejecutarlo, puedes [leer el script](https://github.com/maxiusofmaximus/
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/maxiusofmaximus/MaxAppsHub/main/install.ps1))) -DryRun
 ```
 
-Para que el Hub quede en el menú Inicio: ábrelo, entra en **Ajustes** y pulsa **Instalar** en la fila «Menú Inicio».
+Desde la versión 1.0.1-alpha.11, `irm | iex` deja el Hub instalado en el menú Inicio y en «Aplicaciones instaladas», y lo abre. Con versiones anteriores, para dejarlo instalado: ábrelo, entra en **Ajustes** y pulsa **Instalar** en la fila «Menú Inicio».
 
 **Alternativa manual** (solo si no puedes usar PowerShell): descarga `MaxAppsHub-<versión>-desktop.exe` desde [Releases](https://github.com/maxiusofmaximus/MaxAppsHub/releases). Edge puede bloquear el archivo porque el programa no tiene firma de Windows. Aviso preciso: en Edge, tras pulsar «Conservar», SmartScreen solo muestra **Cancelar** y **Eliminar**, así que la descarga manual puede no completarse. Por eso la vía recomendada es la instalación rápida de arriba.
 

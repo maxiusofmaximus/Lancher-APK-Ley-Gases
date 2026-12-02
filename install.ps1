@@ -4,9 +4,11 @@
 .DESCRIPTION
   Busca en GitHub la version de escritorio mas alta (las estables antes que las alfa),
   la descarga a %TEMP%, comprueba su SHA-256 contra la huella que GitHub guarda para el
-  archivo y, solo si coincide, abre el Hub. No pide administrador, no cambia la politica
+  archivo y, solo si coincide, instala el Hub en el menu Inicio (desde la 1.0.1-alpha.11)
+  o lo abre (versiones anteriores). No pide administrador, no cambia la politica
   de ejecucion y no envia datos: solo consulta api.github.com y descarga desde GitHub.
   La firma Ed25519 (.sig) NO se verifica aqui: en Windows no hay verificador sin dependencias.
+  Ese aviso solo se muestra con -Verbose o con -DryRun.
 .PARAMETER DryRun
   Solo comprueba: consulta la release, descarga, verifica el SHA-256 y borra el archivo.
   No abre ni instala nada.
@@ -63,6 +65,40 @@ function Compare-HubVersion($a, $b) {
     return 0
 }
 
+# Texto visible con tildes y ene. Windows PowerShell 5.1 lee un .ps1 sin BOM como ANSI, asi que
+# en el codigo las letras van como {a} {e} {i} {o} {u} {n} y aqui se cambian por el caracter real.
+function Format-HubText([string]$text) {
+    $map = @{
+        'a' = [string][char]0x00E1
+        'e' = [string][char]0x00E9
+        'i' = [string][char]0x00ED
+        'o' = [string][char]0x00F3
+        'u' = [string][char]0x00FA
+        'n' = [string][char]0x00F1
+    }
+    foreach ($key in $map.Keys) { $text = $text.Replace('{' + $key + '}', $map[$key]) }
+    return $text
+}
+
+# True cuando la version elegida trae el flag --install (desde 1.0.1-alpha.11). Las anteriores
+# no lo traen: se abren y el usuario instala desde Ajustes.
+function Test-HubInstallFlag([string]$text) {
+    $ver = ConvertTo-HubVersion $text
+    if ($null -eq $ver) { return $false }
+    return (Compare-HubVersion $ver (ConvertTo-HubVersion '1.0.1-alpha.11')) -ge 0
+}
+
+# Borra la carpeta temporal de la descarga. Sin error si ya no existe.
+function Remove-HubDownload([string]$dir) {
+    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# Ejecuta el Hub descargado con --install y devuelve su codigo de salida (0 = instalado).
+function Invoke-HubInstall([string]$file) {
+    & $file --install
+    return $LASTEXITCODE
+}
+
 function Get-HubHeader($response, [string]$name) {
     try {
         $value = $response.Headers[$name]
@@ -77,7 +113,7 @@ function Invoke-HubGet([string]$url, $headers) {
         return Invoke-WebRequest -Uri $url -Headers $headers -UseBasicParsing -TimeoutSec 30
     } catch {
         $response = $_.Exception.Response
-        if ($null -eq $response) { throw 'Sin conexion con GitHub. Revisa la red y vuelve a ejecutar el comando.' }
+        if ($null -eq $response) { throw (Format-HubText 'Sin conexi{o}n con GitHub. Revisa la red y vuelve a ejecutar el comando.') }
         $code = [int]$response.StatusCode
         $left = Get-HubHeader $response 'X-RateLimit-Remaining'
         if (($code -eq 403 -or $code -eq 429) -and $left -eq '0') {
@@ -86,9 +122,9 @@ function Invoke-HubGet([string]$url, $headers) {
                 $when = [DateTimeOffset]::FromUnixTimeSeconds([int64]$reset).ToLocalTime().ToString('HH:mm')
                 throw "GitHub limita las consultas desde esta red. Vuelve a intentarlo a las $when."
             }
-            throw 'GitHub limita las consultas desde esta red. Vuelve a intentarlo mas tarde.'
+            throw (Format-HubText 'GitHub limita las consultas desde esta red. Vuelve a intentarlo m{a}s tarde.')
         }
-        throw "GitHub respondio con error $code. Vuelve a intentarlo mas tarde."
+        throw (Format-HubText "GitHub respondi{o} con error $code. Vuelve a intentarlo m{a}s tarde.")
     }
 }
 
@@ -122,7 +158,7 @@ function Select-HubRelease($releases, [string]$tagPrefix) {
         $hasSig = [bool](@($release.assets) | Where-Object { $_.name -eq ($wanted + '.sig') })
         $found += [pscustomobject]@{ Ver = $ver; Asset = $asset; HasSig = $hasSig }
     }
-    if ($found.Count -eq 0) { throw 'No hay ninguna version de escritorio del Hub publicada.' }
+    if ($found.Count -eq 0) { throw (Format-HubText 'No hay ninguna versi{o}n de escritorio del Hub publicada.') }
     $stable = @($found | Where-Object { -not $_.Ver.Pre })
     $pool = if ($stable.Count -gt 0) { $stable } else { $found }
     $best = $null
@@ -141,7 +177,7 @@ function Test-HubFile([string]$path, [string]$digest, [long]$size) {
     $expected = $digest.Substring(7).ToLowerInvariant()
     $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
     if ($size -gt 0 -and (Get-Item -LiteralPath $path).Length -ne $size) {
-        throw 'El archivo descargado no tiene el tamano que publica GitHub; no ejecuto nada.'
+        throw (Format-HubText 'El archivo descargado no tiene el tama{n}o que publica GitHub; no ejecuto nada.')
     }
     if ($actual -ne $expected) { throw 'La huella SHA-256 no coincide con la que publica GitHub; no ejecuto nada.' }
 }
@@ -158,22 +194,23 @@ function Install-MaxAppsHub {
     $apiHeaders = @{ 'User-Agent' = 'MaxAppsHub-Instalador'; 'Accept' = 'application/vnd.github+json' }
     $downloadHeaders = @{ 'User-Agent' = 'MaxAppsHub-Instalador' }
     $tagPrefix = 'desktop-v'
-    $o = [string][char]0x00F3   # o con tilde
-    $u = [string][char]0x00FA   # u con tilde
 
-    Write-Host 'MaxApps Hub - instalacion rapida'
-    Write-Host 'Buscando la version mas reciente en GitHub...'
+    Write-Host (Format-HubText 'MaxApps Hub - instalaci{o}n r{a}pida')
+    Write-Host (Format-HubText 'Buscando la versi{o}n m{a}s reciente en GitHub...')
     $releases = Get-HubReleases $api $apiHeaders
     $pick = Select-HubRelease $releases $tagPrefix
     $ver = $pick.Ver.Text
     $name = [string]$pick.Asset.name
 
     if ($pick.OnlyAlpha) {
-        Write-Host "Solo hay versi$($o)n alfa. Instalo la $ver, la mas alta disponible."
+        Write-Host (Format-HubText "Solo hay versi{o}n alfa. Instalo la $ver, la m{a}s alta disponible.")
     } else {
-        Write-Host "Version estable: $ver"
+        Write-Host (Format-HubText "Versi{o}n estable: $ver")
     }
-    Write-Host 'Aviso: la firma Ed25519 (.sig) no se verifica en este script; solo la huella SHA-256 de GitHub.'
+    # Aviso tecnico: solo se ve con -Verbose o con -DryRun.
+    $notice = 'Aviso: la firma Ed25519 (.sig) no se verifica en este script; solo la huella SHA-256 de GitHub.'
+    Write-Verbose $notice
+    if ($DryRun) { Write-Host $notice }
 
     $dir = Join-Path $env:TEMP ('maxapps-hub-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -184,13 +221,25 @@ function Install-MaxAppsHub {
         Test-HubFile $file ([string]$pick.Asset.digest) ([long]$pick.Asset.size)
         Write-Host 'Huella SHA-256 correcta.'
     } catch {
-        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-HubDownload $dir
         throw
     }
 
     if ($DryRun) {
-        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
-        Write-Host "Comprobacion correcta ($ver): descarga y huella verificadas. Modo -DryRun: no abri ni instale nada."
+        Remove-HubDownload $dir
+        Write-Host (Format-HubText "Comprobaci{o}n correcta ($ver): descarga y huella verificadas. Modo -DryRun: no abr{i} ni instal{e} nada.")
+        return
+    }
+
+    # Desde 1.0.1-alpha.11 el propio Hub se instala en el menu Inicio. Si sale bien, la copia de %TEMP% sobra.
+    if (Test-HubInstallFlag $ver) {
+        Write-Host (Format-HubText 'Instalando el Hub en el men{u} Inicio...')
+        $code = Invoke-HubInstall $file
+        if ($code -ne 0) {
+            throw (Format-HubText "El Hub no se instal{o} (c{o}digo de salida $code). Cierra MaxApps Hub si est{a} abierto y vuelve a ejecutar el comando. El archivo queda en: $dir")
+        }
+        Remove-HubDownload $dir
+        Write-Host (Format-HubText "MaxApps Hub $ver instalado: est{a} en el men{u} Inicio.")
         return
     }
 
@@ -200,19 +249,19 @@ function Install-MaxAppsHub {
     $processName = [IO.Path]::GetFileNameWithoutExtension($file)
     $open = @(Get-Process -Name $processName -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $file }).Count -gt 0
     if ($open) {
-        Write-Host "El Hub se abrio ($ver)."
+        Write-Host (Format-HubText "El Hub se abri{o} ($ver).")
     } else {
         Write-Host 'No pude confirmar que el Hub se haya abierto. Busca su ventana o su icono en la bandeja; si no aparece, vuelve a ejecutar el comando.'
     }
     Write-Host ''
-    Write-Host 'Para dejarlo instalado (menu Inicio y Aplicaciones instaladas):'
+    Write-Host (Format-HubText 'Para dejarlo instalado (men{u} Inicio y Aplicaciones instaladas):')
     Write-Host '  1. En el Hub, abre Ajustes.'
-    Write-Host '  2. En la fila "Menu Inicio", pulsa Instalar.'
+    Write-Host (Format-HubText '  2. En la fila "Men{u} Inicio", pulsa Instalar.')
     Write-Host "El archivo descargado queda en: $dir"
 }
 
 try {
     Install-MaxAppsHub -DryRun:$DryRun
 } catch {
-    Write-Host "No se instalo: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host (Format-HubText "No se instal{o}: $($_.Exception.Message)") -ForegroundColor Red
 }
