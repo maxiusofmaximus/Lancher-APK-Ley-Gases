@@ -1,5 +1,23 @@
 # 📱 MaxApps Hub
 
+## 🖥️ Instalación rápida (Windows)
+
+Abre **PowerShell** y pega esta línea. Descarga la versión de escritorio más reciente, comprueba su huella SHA-256 con la que publica GitHub y, si coincide, abre el Hub. No necesita permisos de administrador. Si solo hay versiones alfa, el script lo indica y instala la más alta.
+
+```powershell
+irm https://raw.githubusercontent.com/maxiusofmaximus/MaxAppsHub/main/install.ps1 | iex
+```
+
+Antes de ejecutarlo, puedes [leer el script](https://github.com/maxiusofmaximus/MaxAppsHub/blob/main/install.ps1). Para comprobar la descarga sin abrir nada, usa:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/maxiusofmaximus/MaxAppsHub/main/install.ps1))) -DryRun
+```
+
+Para que el Hub quede en el menú Inicio: ábrelo, entra en **Ajustes** y pulsa **Instalar** en la fila «Menú Inicio».
+
+**Alternativa manual** (solo si no puedes usar PowerShell): descarga `MaxAppsHub-<versión>-desktop.exe` desde [Releases](https://github.com/maxiusofmaximus/MaxAppsHub/releases). Edge puede bloquear el archivo porque el programa no tiene firma de Windows. Aviso preciso: en Edge, tras pulsar «Conservar», SmartScreen solo muestra **Cancelar** y **Eliminar**, así que la descarga manual puede no completarse. Por eso la vía recomendada es la instalación rápida de arriba.
+
 **MaxApps Hub** es un launcher de Android diseñado para simplificar la gestión y actualización de tus aplicaciones APK alojadas en GitHub. Olvídate de descargar manualmente cada nueva versión; el Hub lo hace por ti.
 
 ![📱](app/src/main/res/drawable/ic_launcher_foreground.xml) <!-- Nota: Android Studio renderiza esto, en GitHub se verá el código o puedes subir un PNG -->
