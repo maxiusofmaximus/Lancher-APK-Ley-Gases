@@ -95,8 +95,12 @@ function Remove-HubDownload([string]$dir) {
 
 # Ejecuta el Hub descargado con --install y devuelve su codigo de salida (0 = instalado).
 function Invoke-HubInstall([string]$file) {
-    & $file --install
-    return $LASTEXITCODE
+    # Start-Process sin -Wait: espera solo al proceso lanzado, no a sus descendientes
+    # (el Hub instalado queda abierto). Se accede a Handle antes de WaitForExit para que ExitCode sea fiable.
+    $p = Start-Process -FilePath $file -ArgumentList '--install' -PassThru
+    $null = $p.Handle
+    $p.WaitForExit()
+    return $p.ExitCode
 }
 
 function Get-HubHeader($response, [string]$name) {
