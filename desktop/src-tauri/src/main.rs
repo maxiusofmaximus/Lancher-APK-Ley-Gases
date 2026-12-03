@@ -64,6 +64,8 @@ struct Row {
     requirements: &'static str,
     /// Whether "Qué hay de nuevo" is drawn for this app.
     show_notes: bool,
+    /// The last check never reached GitHub, so the list says so once the check ends.
+    offline: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -238,11 +240,17 @@ fn full_folder() -> String {
 
 fn status_of(app: &registry::DesktopApp) -> Row {
     let installed = install::installed(app);
-    let (latest, download, notes, alpha_only) = match github::latest_installer(app) {
-        Ok(installer) => (Some(installer.version), Some(installer.size), installer.notes, false),
+    let (latest, download, notes, alpha_only, offline) = match github::latest_installer(app) {
+        Ok(installer) => (Some(installer.version), Some(installer.size), installer.notes, false, false),
         Err(error) => {
             log::record(&format!("could not read the releases of {}: {error}", app.name));
-            (None, None, String::new(), error == github::NoInstaller::OnlyAlpha)
+            (
+                None,
+                None,
+                String::new(),
+                error == github::NoInstaller::OnlyAlpha,
+                matches!(error, github::NoInstaller::Offline(_)),
+            )
         }
     };
     let size = installed
@@ -263,6 +271,29 @@ fn status_of(app: &registry::DesktopApp) -> Row {
         languages: app.languages,
         requirements: app.requirements,
         show_notes: app.show_notes,
+        offline,
+    }
+}
+
+/// The line under the list once a check ends: empty when GitHub answered, else why the versions are unknown.
+fn after_check_message(rows: &[Row]) -> String {
+    if rows.iter().any(|row| row.offline) {
+        tr(
+            "Sin conexión con GitHub: no pude comprobar las versiones. Revisa la conexión y pulsa «Buscar actualizaciones».",
+            "No connection to GitHub: I couldn't check the versions. Check the connection and press «Check for updates».",
+        )
+        .into()
+    } else {
+        String::new()
+    }
+}
+
+/// What the library shows when no app is listed: while the first check runs, that it is checking.
+fn empty_list_text(checking: bool) -> &'static str {
+    if checking {
+        tr("Consultando GitHub… puede tardar unos segundos.", "Checking GitHub… this can take a few seconds.")
+    } else {
+        tr("No hay apps en esta vista.", "No apps in this view.")
     }
 }
 
@@ -983,7 +1014,11 @@ impl Hub {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.busy = true;
-        self.message = tr("Consultando GitHub…", "Checking GitHub…").into();
+        self.message = tr(
+            "Consultando GitHub para ver si hay versiones nuevas… puede tardar unos segundos.",
+            "Checking GitHub for new versions… this can take a few seconds.",
+        )
+        .into();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (rows, update) = cx
@@ -1002,7 +1037,7 @@ impl Hub {
                 }
                 hub.self_update = update;
                 hub.busy = false;
-                hub.message = String::new();
+                hub.message = after_check_message(&hub.rows);
                 cx.notify();
             })
             .ok();
@@ -1207,6 +1242,13 @@ impl Hub {
                 line: github::NoInstaller::OnlyAlpha.to_string(),
                 line_color: p.text_secondary,
                 button: Button { label: tr("No disponible", "Unavailable").into(), cta: None },
+            },
+            _ if row.offline => Status {
+                chip: tr("Sin conexión", "Offline"),
+                chip_colors: p.tone(p.muted),
+                line: tr("No pude consultar GitHub. Revisa la conexión.", "I couldn't check GitHub. Check the connection.").into(),
+                line_color: p.text_secondary,
+                button: Button { label: tr("Reintentar", "Try again").into(), cta: Some(Cta::Refresh) },
             },
             _ => Status {
                 chip: tr("No se pudo comprobar", "Could not check"),
@@ -1570,16 +1612,19 @@ impl Hub {
         let grid = if count == 0 {
             div()
                 .text_color(rgb(p.text_secondary))
-                .child(tr("No hay apps en esta vista.", "No apps in this view."))
+                .child(empty_list_text(self.busy && self.rows.is_empty()))
                 .into_any_element()
         } else {
             div().flex().flex_wrap().gap_4().children(cards).into_any_element()
         };
+        // min_h_0: in the narrow (column) layout the panel may shrink to the window, so the grid scrolls
+        // instead of pushing the cards below the window's bottom edge.
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .p(pad)
             .child(header)
             .children(update_line)
@@ -2185,7 +2230,23 @@ mod tests {
             languages: &[],
             requirements: "",
             show_notes: false,
+            offline: false,
         }
+    }
+
+    #[test]
+    fn a_check_that_could_not_reach_github_says_so_when_it_ends() {
+        let mut cut_off = row("Excubia", None, None);
+        cut_off.offline = true;
+        let notice = after_check_message(&[row("Alfa", None, Some("1.0")), cut_off]);
+        assert!(notice.contains("GitHub") && notice.contains("conexi"), "{notice}");
+        assert!(after_check_message(&[row("Alfa", None, Some("1.0"))]).is_empty());
+    }
+
+    #[test]
+    fn an_empty_list_while_checking_says_it_is_checking_not_that_there_are_no_apps() {
+        assert!(empty_list_text(true).contains("GitHub"));
+        assert!(!empty_list_text(false).contains("GitHub"));
     }
 
     #[test]

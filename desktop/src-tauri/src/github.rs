@@ -108,6 +108,8 @@ pub enum NoInstaller {
     OnlyAlpha,
     /// GitHub's anonymous quota is spent; the text says when to try again.
     Limited(String),
+    /// The request never reached GitHub (no connection, DNS or timeout): the text says so.
+    Offline(String),
     Failed(String),
 }
 
@@ -118,7 +120,7 @@ impl std::fmt::Display for NoInstaller {
                 "Solo hay versión alfa: actívala en Ajustes › Avanzado",
                 "Only an alpha version: turn it on in Settings › Advanced",
             )),
-            NoInstaller::Limited(text) | NoInstaller::Failed(text) => f.write_str(text),
+            NoInstaller::Limited(text) | NoInstaller::Offline(text) | NoInstaller::Failed(text) => f.write_str(text),
         }
     }
 }
@@ -199,8 +201,15 @@ pub fn choose(app: &DesktopApp, releases: &Value, include_prerelease: bool) -> R
     })
 }
 
-fn unreachable() -> NoInstaller {
-    NoInstaller::Failed(tr("No pude consultar GitHub. Revisa la conexión.", "I couldn't reach GitHub. Check the connection.").into())
+/// The request never got an answer: no connection, no DNS, or the timeout ran out.
+fn offline() -> NoInstaller {
+    NoInstaller::Offline(
+        tr(
+            "Sin conexión con GitHub: no pude consultar las versiones. Revisa la conexión.",
+            "No connection to GitHub: I couldn't check the versions. Check the connection.",
+        )
+        .into(),
+    )
 }
 
 fn unreadable() -> NoInstaller {
@@ -208,10 +217,14 @@ fn unreadable() -> NoInstaller {
 }
 
 /// Why GitHub refused a request: the anonymous quota is spent (403 or 429 with
-/// `x-ratelimit-remaining: 0`), or anything else, which reads as a failed connection.
+/// `x-ratelimit-remaining: 0`), or anything else, which GitHub answered with an error.
 fn refused(status: u16, remaining: Option<&str>, reset: Option<&str>) -> NoInstaller {
     if !matches!(status, 403 | 429) || remaining.map(str::trim) != Some("0") {
-        return unreachable();
+        return NoInstaller::Failed(format!(
+            "{} {status}. {}",
+            tr("GitHub respondió con un error", "GitHub replied with an error"),
+            tr("Vuelve a intentarlo más tarde.", "Try again later.")
+        ));
     }
     let when = reset.and_then(|reset| reset.trim().parse::<u64>().ok()).map(|reset| clock_at(reset, local_offset_secs()));
     NoInstaller::Limited(match when {
@@ -272,7 +285,9 @@ pub fn latest_installer(app: &DesktopApp) -> Result<Installer, NoInstaller> {
         api_base(), app.owner, app.repo
     );
     let saved = SAVED.lock().ok().and_then(|saved| saved.get(&url).cloned());
+    // A dead network must end the check with an explanation, not leave the Hub waiting on the OS timeout.
     let mut request = ureq::get(&url)
+        .timeout(std::time::Duration::from_secs(20))
         .set("User-Agent", "maxapps-hub-desktop")
         .set("Accept", "application/vnd.github+json");
     if let Some((etag, _)) = &saved {
@@ -284,7 +299,7 @@ pub fn latest_installer(app: &DesktopApp) -> Result<Installer, NoInstaller> {
         Err(ureq::Error::Status(status, refusal)) => {
             return Err(refused(status, refusal.header("x-ratelimit-remaining"), refusal.header("x-ratelimit-reset")));
         }
-        Err(_) => return Err(unreachable()),
+        Err(_) => return Err(offline()),
     };
     let etag = response.header("etag").map(str::to_string);
     let releases = reply_list(response.status(), saved, || response.into_json().map_err(|_| unreadable()))?;
@@ -475,5 +490,17 @@ mod tests {
         let kept = reply_list(304, Some(("\"abc\"".into(), saved.clone())), || panic!("body read on 304")).expect("saved list");
         assert_eq!(kept, saved);
         assert!(reply_list(304, None, || panic!("body read on 304")).is_err());
+    }
+
+    #[test]
+    fn a_connection_that_fails_is_reported_as_offline_with_an_explanation() {
+        // Port 9 on this machine has nothing listening: the request fails before GitHub can answer.
+        std::env::set_var("MAXAPPS_GITHUB_API", "http://127.0.0.1:9");
+        let result = latest_installer(excubia());
+        std::env::remove_var("MAXAPPS_GITHUB_API");
+        match result {
+            Err(NoInstaller::Offline(text)) => assert!(text.contains("GitHub") && text.contains("conexi"), "{text}"),
+            other => panic!("expected Offline, got {other:?}"),
+        }
     }
 }
