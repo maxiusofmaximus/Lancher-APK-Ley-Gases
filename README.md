@@ -18,6 +18,12 @@ Desde la versión 1.0.1-alpha.11, `irm | iex` deja el Hub instalado en el menú 
 
 **Alternativa manual** (solo si no puedes usar PowerShell): descarga `MaxAppsHub-<versión>-desktop.exe` desde [Releases](https://github.com/maxiusofmaximus/MaxAppsHub/releases). Edge puede bloquear el archivo porque el programa no tiene firma de Windows. Aviso preciso: en Edge, tras pulsar «Conservar», SmartScreen solo muestra **Cancelar** y **Eliminar**, así que la descarga manual puede no completarse. Por eso la vía recomendada es la instalación rápida de arriba.
 
+**Qué instala el Hub de escritorio y cómo desinstalarlo**
+
+-   Instala una app nueva solo cuando pulsas **Instalar** en ella. Las actualizaciones de apps que ya instalaste pueden aplicarse automáticamente si **Actualizar solo** está activado. Cada app que instala crea un acceso en el menú Inicio (carpeta *MaxApps*) y una entrada en **Aplicaciones instaladas**; el Hub hace lo mismo si lo instalas en el menú Inicio desde Ajustes.
+-   **Desinstalar el Hub:** Configuración › Aplicaciones › Aplicaciones instaladas › **MaxApps Hub** › Desinstalar (si lo instalaste desde el menú Inicio o con el comando de arriba). Antes, si activaste **Iniciar con Windows**, desactívalo en Ajustes: desinstalar no quita esa entrada de inicio. Tampoco borra tus ajustes ni el registro (`%LOCALAPPDATA%\MaxAppsHub\settings.json` y `hub.log`); bórralos a mano si quieres.
+-   Las apps que instalaste con el Hub se desinstalan aparte, desde la misma lista de **Aplicaciones instaladas**.
+
 **MaxApps Hub** es un launcher de Android diseñado para simplificar la gestión y actualización de tus aplicaciones APK alojadas en GitHub. Olvídate de descargar manualmente cada nueva versión; el Hub lo hace por ti.
 
 ![📱](app/src/main/res/drawable/ic_launcher_foreground.xml) <!-- Nota: Android Studio renderiza esto, en GitHub se verá el código o puedes subir un PNG -->
@@ -82,6 +88,25 @@ Limitaciones:
 -   **Ley de Gases (Flashcards Química)**: [Repo de la App](https://github.com/maxiusofmaximus/APK-Android-Ley-de-Gases)
 -   **Atlas OS**: [Repo de la App](https://github.com/maxiusofmaximus/atlas-os)
 -   **Excubia**: [Repo de la App](https://github.com/maxiusofmaximus/excubia)
+
+## 🔏 Code signing policy
+
+Free code signing provided by SignPath.io, certificate by SignPath Foundation
+
+Committers and reviewers: maxiusofmaximus. Approvers: maxiusofmaximus.
+
+-   **Qué se firma:** solo el programa de escritorio (`desktop/`), compilado por GitHub Actions desde una etiqueta `desktop-v*` de este repositorio (workflow [`desktop-release.yml`](.github/workflows/desktop-release.yml), artefacto `unsigned-program`). Cada firma se aprueba a mano en SignPath. Política completa: [desktop/CODE-SIGNING.md](desktop/CODE-SIGNING.md).
+-   **Sin firma hasta activar SignPath:** el workflow firma solo si el token de SignPath está configurado; si no, el programa se publica sin firma Authenticode. Las actualizaciones del Hub se comprueban con una firma Ed25519 propia.
+-   **License:** GNU GPLv3 ([LICENSE](LICENSE)).
+
+**Privacidad del Hub de escritorio.** El Hub solo se conecta a GitHub (`api.github.com` y sus descargas de releases):
+
+-   **Por acción tuya:** al pulsar Instalar o Actualizar, y al ejecutar el instalador de PowerShell (`install.ps1`).
+-   **Sin acción tuya:** mientras el Hub está abierto, unos 20 segundos después de arrancar y luego cada 2 horas, pide a GitHub las versiones del Hub y de las apps instaladas. La petición no lleva datos tuyos (solo el nombre del Hub como cliente), pero GitHub ve tu dirección IP, como en cualquier web.
+-   **Cómo desactivar la instalación automática:** Ajustes › **Actualizar solo** → desactivado. Viene activado: instala una versión sola cuando lleva 7 días publicada. Las consultas periódicas no tienen ajuste propio; se paran al cerrar el Hub.
+-   En el código del Hub no hay telemetría, cuentas ni otras conexiones.
+
+**Instalar y desinstalar:** el Hub instala apps solo cuando lo pides y crea entradas en el menú Inicio. Desinstalación y detalles, en la sección «Qué instala el Hub de escritorio» de arriba.
 
 ---
 Desarrollado con ❤️ para maximizar la productividad en Android.
