@@ -275,16 +275,17 @@ fn status_of(app: &registry::DesktopApp) -> Row {
     }
 }
 
-/// The line under the list once a check ends: empty when GitHub answered, else why the versions are unknown.
+/// The line under the list once a check ends: that it ended, or why the versions are unknown.
+/// The retry word matches the card button («Reintentar» / «Try again»), which runs the same check.
 fn after_check_message(rows: &[Row]) -> String {
     if rows.iter().any(|row| row.offline) {
         tr(
-            "Sin conexión con GitHub: no pude comprobar las versiones. Revisa la conexión y pulsa «Buscar actualizaciones».",
-            "No connection to GitHub: I couldn't check the versions. Check the connection and press «Check for updates».",
+            "Sin conexión con GitHub: no pude comprobar las versiones. Revisa la conexión y pulsa «Reintentar».",
+            "No connection to GitHub: I couldn't check the versions. Check the connection and press «Try again».",
         )
         .into()
     } else {
-        String::new()
+        tr("Comprobación terminada.", "Check finished.").into()
     }
 }
 
@@ -2240,7 +2241,15 @@ mod tests {
         cut_off.offline = true;
         let notice = after_check_message(&[row("Alfa", None, Some("1.0")), cut_off]);
         assert!(notice.contains("GitHub") && notice.contains("conexi"), "{notice}");
-        assert!(after_check_message(&[row("Alfa", None, Some("1.0"))]).is_empty());
+        // The card's button is «Reintentar», so the line must name that same word.
+        assert!(notice.contains("Reintentar"), "{notice}");
+    }
+
+    #[test]
+    fn a_finished_check_with_github_answering_still_says_it_ended() {
+        let ended = after_check_message(&[row("Alfa", None, Some("1.0"))]);
+        assert!(!ended.is_empty());
+        assert!(!ended.contains("conexi"), "{ended}");
     }
 
     #[test]
