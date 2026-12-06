@@ -3490,7 +3490,7 @@ dependencies = [
 
 [[package]]
 name = "maxapps-hub-desktop"
-version = "1.0.1-alpha.12"
+version = "1.0.1-alpha.13"
 dependencies = [
  "ed25519-dalek",
  "gpui",
